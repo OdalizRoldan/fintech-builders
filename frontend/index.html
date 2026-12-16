@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fintech Builders · Wallet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Manrope:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="bg-map" aria-hidden="true"></div>
+
+  <!-- ============ AUTH ============ -->
+  <main id="auth-view" class="auth" hidden>
+    <section class="auth-card">
+      <p class="eyebrow">AWS AI UG Bolivia</p>
+      <h1 class="display">Fintech<br>Builders</h1>
+      <p class="lede">Tu billetera multimoneda en Bs, USD y USDT. Construida con servicios serverless de AWS.</p>
+
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab active" data-mode="login" aria-selected="true">Ingresar</button>
+        <button role="tab" class="tab" data-mode="signup" aria-selected="false">Crear cuenta</button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <label>Correo
+          <input type="email" name="email" autocomplete="email" required>
+        </label>
+        <label>Contraseña
+          <input type="password" name="password" autocomplete="current-password" minlength="8" required>
+          <small class="hint">Mínimo 8 caracteres, con minúsculas y números.</small>
+        </label>
+        <button type="submit" class="btn primary" id="auth-submit">Ingresar</button>
+        <p class="form-msg" id="auth-msg" role="alert"></p>
+      </form>
+      <p class="footnote">Don't just use fintech. <strong>Build it.</strong></p>
+    </section>
+  </main>
+
+  <!-- ============ APP ============ -->
+  <div id="app-view" hidden>
+    <header class="topbar">
+      <div class="brand"><span class="display">Fintech Builders</span><span class="tag">wallet</span></div>
+      <div class="who">
+        <span id="user-email"></span>
+        <button class="btn ghost small" id="toggle-trace" aria-pressed="false">Under the hood</button>
+        <button class="btn ghost small" id="logout">Salir</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="hero">
+        <div>
+          <p class="eyebrow">Valor total de tu billetera</p>
+          <p class="total"><span id="total-main">—</span></p>
+          <p class="total-alt" id="total-alt"></p>
+        </div>
+        <div class="seg" role="group" aria-label="Moneda de valorización">
+          <button class="seg-btn active" data-total="BOB">Bs</button>
+          <button class="seg-btn" data-total="USD">USD</button>
+        </div>
+      </section>
+
+      <section class="balances" id="balances" aria-label="Saldos"></section>
+
+      <div class="grid">
+        <section class="panel">
+          <h2>Registrar movimiento</h2>
+          <form id="tx-form" novalidate>
+            <div class="seg wide" role="group" aria-label="Tipo">
+              <button type="button" class="seg-btn active" data-type="income">Ingreso</button>
+              <button type="button" class="seg-btn" data-type="expense">Gasto</button>
+            </div>
+            <div class="row">
+              <label>Monto<input name="amount" inputmode="decimal" placeholder="0.00" required></label>
+              <label>Moneda
+                <select name="currency"><option>BOB</option><option>USD</option><option>USDT</option></select>
+              </label>
+            </div>
+            <label>Categoría
+              <input name="category" list="categories" maxlength="40" placeholder="Sueldo, Comida, Alquiler…">
+              <datalist id="categories">
+                <option>Sueldo</option><option>Ventas</option><option>Freelance</option>
+                <option>Comida</option><option>Transporte</option><option>Alquiler</option><option>Servicios</option>
+              </datalist>
+            </label>
+            <label>Nota<input name="note" maxlength="140" placeholder="Opcional"></label>
+            <button class="btn primary" type="submit">Guardar movimiento</button>
+            <p class="form-msg" id="tx-msg" role="status"></p>
+          </form>
+        </section>
+
+        <section class="panel">
+          <h2>Convertir</h2>
+          <form id="conv-form" novalidate>
+            <div class="row">
+              <label>De<select name="from"><option>BOB</option><option selected>USD</option><option>USDT</option></select></label>
+              <button type="button" class="swap" id="swap" aria-label="Invertir monedas">⇄</button>
+              <label>A<select name="to"><option selected>BOB</option><option>USD</option><option>USDT</option></select></label>
+            </div>
+            <label>Monto<input name="amount" inputmode="decimal" placeholder="0.00"></label>
+            <div class="quote" id="quote" aria-live="polite">
+              <p class="muted">Escribe un monto para cotizar.</p>
+            </div>
+            <button class="btn primary" type="submit">Convertir</button>
+            <p class="form-msg" id="conv-msg" role="status"></p>
+          </form>
+        </section>
+      </div>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Este mes <span class="muted" id="month-label"></span></h2>
+        </div>
+        <div class="summary" id="summary"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Historial</h2>
+          <select id="history-filter" aria-label="Filtrar por moneda">
+            <option value="">Todas</option><option>BOB</option><option>USD</option><option>USDT</option>
+          </select>
+        </div>
+        <ul class="history" id="history"></ul>
+        <button class="btn ghost" id="more" hidden>Cargar más</button>
+      </section>
+
+      <section class="panel" id="rates-panel">
+        <div class="panel-head">
+          <h2>Tasas de cambio</h2>
+          <span class="muted" id="rates-meta"></span>
+        </div>
+        <form id="rates-form" class="rates" novalidate>
+          <label>Bs por 1 USD<input name="BOB" inputmode="decimal"></label>
+          <label>USDT por 1 USD<input name="USDT" inputmode="decimal"></label>
+          <label>Comisión (pb)<input name="spreadBps" inputmode="numeric"></label>
+          <button class="btn primary admin-only" type="submit">Actualizar tasas</button>
+        </form>
+        <p class="form-msg" id="rates-msg" role="status"></p>
+      </section>
+    </main>
+
+    <aside class="trace" id="trace" hidden aria-label="Llamadas al API">
+      <div class="trace-head">
+        <strong>Under the hood</strong>
+        <span class="muted">Navegador → API Gateway (JWT) → Lambda → DynamoDB</span>
+      </div>
+      <ol id="trace-list"></ol>
+    </aside>
+  </div>
+</body>
+</html>

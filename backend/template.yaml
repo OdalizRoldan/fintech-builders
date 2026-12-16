@@ -1,0 +1,263 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  FINTECH BUILDERS - Billetera digital multimoneda (Bs, USD, USDT).
+  Cognito (identidad) + API Gateway (puerta) + Lambda (logica) + DynamoDB (libro contable).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    Description: Nombre del entorno, se usa en los nombres de los recursos.
+
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]       # Graviton: mas barato y rapido
+    MemorySize: 256
+    Timeout: 10
+    CodeUri: src/
+    Tracing: Active              # X-Ray: ver cada request de punta a punta
+    LoggingConfig:
+      LogFormat: JSON
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref WalletTable
+
+Resources:
+
+  # ---------------------------------------------------------------
+  # 1. DATOS: una sola tabla DynamoDB (single-table design)
+  #    PK = USER#<sub>   SK = PROFILE | BALANCE#<CUR> | TX#<fecha>#<id> | IDEMP#<key>
+  #    PK = CONFIG       SK = RATES
+  # ---------------------------------------------------------------
+  WalletTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub fintech-wallet-${Stage}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: PK, AttributeType: S }
+        - { AttributeName: SK, AttributeType: S }
+      KeySchema:
+        - { AttributeName: PK, KeyType: HASH }
+        - { AttributeName: SK, KeyType: RANGE }
+      TimeToLiveSpecification:
+        AttributeName: expiresAt   # las llaves de idempotencia caducan solas
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true   # dinero = backups continuos
+      SSESpecification:
+        SSEEnabled: true
+
+  # ---------------------------------------------------------------
+  # 2. IDENTIDAD: Cognito User Pool
+  # ---------------------------------------------------------------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub fintech-wallet-users-${Stage}
+      UsernameAttributes: [email]
+      Schema:
+        - { Name: email, AttributeDataType: String, Required: true, Mutable: true }
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireUppercase: false
+          RequireSymbols: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: wallet-web
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false              # app publica (navegador)
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      TokenValidityUnits: { IdToken: minutes, AccessToken: minutes }
+
+  AdminGroup:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties:
+      GroupName: admin
+      Description: Puede configurar las tasas de cambio
+      UserPoolId: !Ref UserPool
+
+  # Trigger 1: confirma automaticamente (solo para el taller, sin correo de verificacion)
+  PreSignUpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: auth_triggers.pre_signup
+      Events:
+        Trigger:
+          Type: Cognito
+          Properties: { UserPool: !Ref UserPool, Trigger: PreSignUp }
+
+  # Trigger 2: al confirmarse el usuario, abre su billetera con saldos en 0
+  PostConfirmationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: auth_triggers.post_confirmation
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref WalletTable }
+      Events:
+        Trigger:
+          Type: Cognito
+          Properties: { UserPool: !Ref UserPool, Trigger: PostConfirmation }
+
+  # ---------------------------------------------------------------
+  # 3. PUERTA DE ENTRADA: HTTP API con autorizador JWT de Cognito
+  # ---------------------------------------------------------------
+  WalletApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowHeaders: [authorization, content-type, idempotency-key]
+        AllowMethods: [GET, POST, PUT, OPTIONS]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
+      Auth:
+        DefaultAuthorizer: CognitoJwt
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+
+  # ---------------------------------------------------------------
+  # 4. LOGICA DE NEGOCIO: una Lambda por dominio
+  # ---------------------------------------------------------------
+  WalletFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: wallet.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref WalletTable }
+      Events:
+        GetWallet:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /wallet, Method: GET }
+
+  TransactionsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: transactions.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref WalletTable }
+      Events:
+        CreateTx:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /transactions, Method: POST }
+        ListTx:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /transactions, Method: GET }
+
+  ConversionsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: conversions.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref WalletTable }
+      Events:
+        Quote:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /conversions/quote, Method: POST }
+        Convert:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /conversions, Method: POST }
+
+  RatesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: rates.handler
+      Policies:
+        - DynamoDBCrudPolicy: { TableName: !Ref WalletTable }
+      Events:
+        GetRates:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /rates, Method: GET }
+        PutRates:
+          Type: HttpApi
+          Properties: { ApiId: !Ref WalletApi, Path: /rates, Method: PUT }
+
+  # ---------------------------------------------------------------
+  # 5. FRONTEND: S3 privado + CloudFront (HTTPS)
+  # ---------------------------------------------------------------
+  WebBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  WebOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub fintech-wallet-oac-${Stage}
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  WebDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        HttpVersion: http2and3
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt WebOAC.Id
+            S3OriginConfig: { OriginAccessIdentity: '' }
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad   # Managed-CachingDisabled (taller: cambios al instante)
+          Compress: true
+
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub ${WebBucket.Arn}/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${WebDistribution}
+
+Outputs:
+  ApiUrl:
+    Value: !Sub https://${WalletApi}.execute-api.${AWS::Region}.amazonaws.com
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  Region:
+    Value: !Ref AWS::Region
+  TableName:
+    Value: !Ref WalletTable
+  WebBucketName:
+    Value: !Ref WebBucket
+  WebUrl:
+    Value: !Sub https://${WebDistribution.DomainName}
